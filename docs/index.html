@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapa del Polideportivo Monserrat</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+<style>
+  html, body { height: 100%; margin: 0; font-family: system-ui, sans-serif; }
+  #mapa { height: 100%; }
+  .panel { background: #fff; padding: 10px 12px; border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,.35); font-size: 13px; max-width: 250px; }
+  .panel h1 { font-size: 14px; margin: 0 0 6px; }
+  .panel label { display: block; margin: 6px 0 3px; }
+  .panel input[type=number] { width: 56px; }
+  .panel button { margin: 4px 4px 0 0; cursor: pointer; }
+  #estado { margin-top: 6px; color: #444; }
+  .leyenda i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border-radius: 50%; vertical-align: middle; }
+  .leyenda i.linea { width: 18px; height: 4px; border-radius: 2px; }
+  .leyenda div { margin: 2px 0; }
+  .popup img { max-width: 220px; max-height: 180px; display: block; margin: 6px 0; }
+  .popup audio { width: 220px; display: block; margin: 6px 0; }
+</style>
+</head>
+<body>
+<div id="mapa"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+<script>
+// ---- Configuración (se puede ajustar) ----
+const CENTRO = [10.001043, -84.211369];   // Polideportivo Monserrat, Alajuela
+const ZOOM = 18;
+const DIAS_POR_DEFECTO = 30;               // el filtro inicial oculta trazas de más de N días
+
+const COLOR_PUNTO = { servicios: "#1f78b4", mobiliario: "#33a02c", otro: "#6a3d9a" };
+const NOMBRE_PUNTO = { servicios: "Servicios (canchas, duchas, agua…)", mobiliario: "Mobiliario (bancas, basureros…)", otro: "Otros" };
+const COLOR_TRAZA = { accesibilidad: "#6a3d9a", seguridad: "#e31a1c", servicios: "#1f78b4", mobiliario: "#33a02c", recorrido: "#ff7f00" };
+const NOMBRE_TRAZA = { accesibilidad: "Accesibilidad", seguridad: "Seguridad", servicios: "Servicios", mobiliario: "Mobiliario", recorrido: "Recorrido general" };
+
+// ---- Utilidades ----
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtFecha = iso => iso ? new Date(iso).toLocaleString("es-CR", { dateStyle: "medium", timeStyle: "short" }) : "sin fecha";
+
+// ---- Mapa base ----
+const mapa = L.map("mapa").setView(CENTRO, ZOOM);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: "&copy; colaboradores de <a href='https://www.openstreetmap.org/copyright'>OpenStreetMap</a>"
+}).addTo(mapa);
+
+const capaTrazas = L.layerGroup().addTo(mapa);
+const capaMarcadores = L.markerClusterGroup({ maxClusterRadius: 40 }).addTo(mapa);   // visualización 1: clustering
+let capaCalor = L.heatLayer([], { radius: 28, blur: 20, maxZoom: 19 });             // visualización 2: mapa de calor
+const capaCalorGrupo = L.layerGroup().addTo(mapa);
+capaCalorGrupo.addLayer(capaCalor);
+
+L.control.layers(null, {
+  "Trazas (color por categoría)": capaTrazas,
+  "Marcadores agrupados": capaMarcadores,
+  "Mapa de calor": capaCalorGrupo
+}, { collapsed: false, position: "topright" }).addTo(mapa);
+
+// ---- Datos ----
+let PUNTOS = [], TRAZAS = [];
+let dias = DIAS_POR_DEFECTO;   // null = mostrar todo
+
+function popupPunto(p) {
+  let h = `<div class="popup"><b>${esc(p.nombre)}</b><br><small>${esc(NOMBRE_PUNTO[p.categoria] || p.categoria)}</small>`;
+  if (p.descripcion) h += `<p>${esc(p.descripcion)}</p>`;
+  h += `<br><small>${esc(fmtFecha(p.fecha))}${p.autor ? " · " + esc(p.autor) : ""}</small>`;
+  (p.fotos || []).forEach(u => { h += `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Foto de ${esc(p.nombre)}"></a>`; });
+  (p.audios || []).forEach(u => { h += `<audio controls src="${esc(u)}"></audio>`; });
+  return h + "</div>";
+}
+
+function dentroDelFiltro(fechaIso, corte) {
+  if (corte === null) return true;
+  return !fechaIso || new Date(fechaIso).getTime() >= corte;
+}
+
+function dibujar() {
+  const corte = dias === null ? null : Date.now() - dias * 86400000;
+  const trazas = TRAZAS.filter(f => dentroDelFiltro(f.properties.fecha, corte));
+  const visibles = new Set(trazas.map(f => f.properties.id));
+  const puntos = PUNTOS.filter(f => visibles.has(f.properties.traza));
+
+  capaTrazas.clearLayers();
+  capaMarcadores.clearLayers();
+
+  L.geoJSON(trazas, {
+    style: f => ({ color: COLOR_TRAZA[f.properties.categoria] || "#ff7f00", weight: 4, opacity: 0.85 }),
+    onEachFeature: (f, l) => l.bindPopup(
+      `<b>${esc(f.properties.nombre)}</b><br>${esc(NOMBRE_TRAZA[f.properties.categoria] || f.properties.categoria)}<br><small>${esc(fmtFecha(f.properties.fecha))}${f.properties.autor ? " · " + esc(f.properties.autor) : ""}</small>`)
+  }).addTo(capaTrazas);
+
+  puntos.forEach(f => {
+    const p = f.properties, [lon, lat] = f.geometry.coordinates;
+    L.circleMarker([lat, lon], {
+      radius: 8, color: "#fff", weight: 2, fillColor: COLOR_PUNTO[p.categoria] || COLOR_PUNTO.otro, fillOpacity: 0.95
+    }).bindPopup(popupPunto(p)).addTo(capaMarcadores);
+  });
+
+  capaCalor.setLatLngs(puntos.map(f => [f.geometry.coordinates[1], f.geometry.coordinates[0], 1]));
+
+  const total = TRAZAS.length, ocultas = total - trazas.length;
+  let msg = `Mostrando ${trazas.length} de ${total} trazas y ${puntos.length} puntos.`;
+  if (dias !== null) msg += ocultas > 0 ? ` ${ocultas} traza(s) antigua(s) oculta(s).` : "";
+  if (total > 0 && trazas.length === 0) msg += " Pulse «Mostrar todas» para ver los datos anteriores.";
+  document.getElementById("estado").textContent = total === 0 ? "Aún no hay datos en el repositorio." : msg;
+}
+
+// ---- Panel: filtro temporal ----
+const Panel = L.Control.extend({
+  options: { position: "topleft" },
+  onAdd() {
+    const d = L.DomUtil.create("div", "panel");
+    d.innerHTML = `
+      <h1>Polideportivo Monserrat</h1>
+      <label for="dias">Ocultar trazas de más de
+        <input type="number" id="dias" min="1" value="${DIAS_POR_DEFECTO}"> días</label>
+      <button id="aplicar">Aplicar</button>
+      <button id="todas">Mostrar todas</button>
+      <div id="estado">Cargando datos…</div>`;
+    L.DomEvent.disableClickPropagation(d);
+    d.querySelector("#aplicar").onclick = () => {
+      const v = parseInt(d.querySelector("#dias").value, 10);
+      if (v > 0) { dias = v; dibujar(); }
+    };
+    d.querySelector("#todas").onclick = () => { dias = null; dibujar(); };
+    return d;
+  }
+});
+new Panel().addTo(mapa);
+
+// ---- Leyenda ----
+const Leyenda = L.Control.extend({
+  options: { position: "bottomright" },
+  onAdd() {
+    const d = L.DomUtil.create("div", "panel leyenda");
+    d.innerHTML = "<b>Puntos</b>" +
+      Object.keys(COLOR_PUNTO).map(k => `<div><i style="background:${COLOR_PUNTO[k]}"></i>${NOMBRE_PUNTO[k]}</div>`).join("") +
+      "<b>Trazas</b>" +
+      Object.keys(COLOR_TRAZA).map(k => `<div><i class="linea" style="background:${COLOR_TRAZA[k]}"></i>${NOMBRE_TRAZA[k]}</div>`).join("");
+    return d;
+  }
+});
+new Leyenda().addTo(mapa);
+
+// ---- Carga ----
+const v = Date.now();
+Promise.all([
+  fetch(`data/puntos.geojson?v=${v}`).then(r => r.json()),
+  fetch(`data/trazas.geojson?v=${v}`).then(r => r.json())
+]).then(([p, t]) => {
+  PUNTOS = p.features; TRAZAS = t.features;
+  dibujar();
+  const todos = PUNTOS.map(f => [f.geometry.coordinates[1], f.geometry.coordinates[0]]);
+  if (todos.length) mapa.fitBounds(L.latLngBounds(todos).pad(0.2), { maxZoom: 19 });
+}).catch(() => {
+  document.getElementById("estado").textContent = "No se pudieron cargar los datos.";
+});
+</script>
+</body>
+</html>

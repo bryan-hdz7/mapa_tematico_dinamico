@@ -17,6 +17,18 @@ jobs:
       - name: Descargar el repositorio
         uses: actions/checkout@v4
 
+      - name: Mover trazas nuevas a la carpeta trazas/
+        run: |
+          mkdir -p trazas
+          find . -type f \( -iname '*.gpx' -o -iname '*.zip' \) \
+            -not -path './trazas/*' -not -path './docs/*' \
+            -not -path './.git/*' -not -path './.github/*' -print0 |
+          while IFS= read -r -d '' f; do
+            destino="trazas/$(basename "$f")"
+            if [ -e "$destino" ]; then destino="trazas/$(date +%s)_$(basename "$f")"; fi
+            git mv "$f" "$destino"
+          done
+
       - name: Preparar Python
         uses: actions/setup-python@v5
         with:
@@ -25,14 +37,14 @@ jobs:
       - name: Procesar GPX y generar GeoJSON
         run: python procesar_gpx.py
 
-      - name: Guardar los datos actualizados
+      - name: Guardar los cambios
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/data docs/media
+          git add -A trazas docs/data docs/media
           if git diff --cached --quiet; then
-            echo "Sin cambios en los datos."
+            echo "Sin cambios."
           else
-            git commit -m "Actualizar datos del mapa [skip ci]"
+            git commit -m "Ordenar trazas y actualizar datos del mapa [skip ci]"
             git push
           fi
